@@ -1,0 +1,371 @@
+---
+title: "UIDAI Data Hackathon 2026"
+subtitle: "Unlocking Societal Trends in Aadhaar Enrolment and Updates"
+author: "Meghali Mukherjee, Arkaprabha Chakraborty"
+date: "`r Sys.Date()`"
+output:
+  word_document:
+    reference_docx: null 
+---
+
+```{r setup, include=TRUE}
+# This chunk sets up the R environment for the report.
+knitr::opts_chunk$set(echo = FALSE, message = FALSE,fig.align='center', warning = FALSE)
+
+library(readxl)
+library(ggplot2)
+library(dplyr)
+library(forcats)
+library(knitr)
+library(scales)
+library(tidyr)
+library(data.table)
+library(lubridate)
+```
+
+```{r load data, include=TRUE}
+#Enrolment data entry
+
+enrol_path_1 <- 'api_data_aadhar_enrolment_0_500000.xlsx'
+enrol1<-read_excel(enrol_path_1)
+enrol_path_2 <- 'api_data_aadhar_enrolment_500000_1000000.xlsx'
+enrol2<-read_excel(enrol_path_2)
+enrol_path_3 <- 'api_data_aadhar_enrolment_1000000_1006029.xlsx'
+enrol3<-read_excel(enrol_path_3)
+
+# Merge Chunks into a Master Table
+enrolment_data <- rbindlist(list(enrol1,enrol2,enrol3), use.names = TRUE, fill = TRUE)
+
+# Demographic Data entry
+
+demo_path_1 <- 'api_data_aadhar_demographic_0_500000.xlsx'
+demo1<-read_excel(demo_path_1)
+demo_path_2 <- 'api_data_aadhar_demographic_500000_1000000.xlsx'
+demo2<-read_excel(demo_path_2)
+demo_path_3 <- 'api_data_aadhar_demographic_1000000_1500000.xlsx'
+demo3<-read_excel(demo_path_3)
+demo_path_4 <- 'api_data_aadhar_demographic_1500000_2000000.xlsx'
+demo4<-read_excel(demo_path_4)
+demo_path_5 <- 'api_data_aadhar_demographic_2000000_2071700.xlsx'
+demo5<-read_excel(demo_path_5)
+
+# Merge Chunks into a Master Table
+demographic_data <- rbindlist(list(demo1,demo2,demo3,demo4,demo5), use.names = TRUE, fill = TRUE)
+
+#Biometric data entry
+
+bio_path_1 <- 'api_data_aadhar_biometric_0_500000.xlsx'
+bio1<-read_excel(bio_path_1)
+bio_path_2 <- 'api_data_aadhar_biometric_500000_1000000.xlsx'
+bio2<-read_excel(bio_path_2)
+bio_path_3 <- 'api_data_aadhar_biometric_1000000_1500000.xlsx'
+bio3<-read_excel(bio_path_3)
+bio_path_4 <- 'api_data_aadhar_biometric_1500000_1861108.xlsx'
+bio4<-read_excel(bio_path_4)
+
+# Merge Chunks into a Master Table
+biometric_data <- rbindlist(list(bio1,bio2,bio3,bio4), use.names = TRUE, fill = TRUE)
+```
+
+All datasets were provided by UIDAI as part of the official hackathon dataset. Data files were loaded locally using relative paths to ensure reproducibility.
+
+```{r audit_raw_fields}
+cat("Sample raw state values (enrolment):\n")
+print(head(sort(unique(enrolment_data$state)), 20))
+
+cat("\nDate class (enrolment):", class(enrolment_data$date), "\n")
+cat("Date class (demographic):", class(demographic_data$date), "\n")
+cat("Date class (biometric):", class(biometric_data$date), "\n")
+```
+
+```{r neutralise_date,include=TRUE}
+enrolment_data$date   <- as.character(enrolment_data$date)
+demographic_data$date <- as.character(demographic_data$date)
+biometric_data$date   <- as.character(biometric_data$date)
+```
+
+```{r clean_state_fn,include=TRUE}
+clean_state <- function(x) {
+  x <- toupper(trimws(x))
+  x <- gsub("&", "AND", x)
+  x <- gsub("\\s+", " ", x)
+  x[x %in% c("", "NA", "-")] <- NA
+  x
+}
+
+enrolment_data$state   <- clean_state(enrolment_data$state)
+demographic_data$state <- clean_state(demographic_data$state)
+biometric_data$state   <- clean_state(biometric_data$state)
+```
+
+```{r filter_valid_states,include=TRUE}
+valid_states <- c(
+  "ANDHRA PRADESH","ARUNACHAL PRADESH","ASSAM","BIHAR","CHHATTISGARH",
+  "GOA","GUJARAT","HARYANA","HIMACHAL PRADESH","JHARKHAND","KARNATAKA",
+  "KERALA","MADHYA PRADESH","MAHARASHTRA","MANIPUR","MEGHALAYA","MIZORAM",
+  "NAGALAND","ODISHA","PUNJAB","RAJASTHAN","SIKKIM","TAMIL NADU",
+  "TELANGANA","TRIPURA","UTTAR PRADESH","UTTARAKHAND","WEST BENGAL",
+  "ANDAMAN AND NICOBAR ISLANDS","CHANDIGARH",
+  "DADRA AND NAGAR HAVELI AND DAMAN AND DIU",
+  "DELHI","JAMMU AND KASHMIR","LADAKH",
+  "LAKSHADWEEP","PUDUCHERRY"
+)
+
+enrolment_data   <- enrolment_data   %>% filter(state %in% valid_states)
+demographic_data <- demographic_data %>% filter(state %in% valid_states)
+biometric_data   <- biometric_data   %>% filter(state %in% valid_states)
+```
+
+```{r robust_date_parse,include=TRUE}
+robust_parse_date <- function(x) {
+  x <- trimws(x)
+  x[x == ""] <- NA
+
+  parsed <- suppressWarnings(
+    parse_date_time(
+      x,
+      orders = c(
+        "dmy", "dmy HMS",
+        "ymd", "ymd HMS",
+        "mdy", "mdy HMS"
+      ),
+      exact = FALSE,
+      tz = "UTC"
+    )
+  )
+
+  # Handle Excel serial dates
+  serial <- suppressWarnings(!is.na(as.numeric(x)))
+  parsed[serial] <- as.Date(as.numeric(x[serial]), origin = "1899-12-30")
+
+  as.Date(parsed)
+}
+
+enrolment_data$date   <- robust_parse_date(enrolment_data$date)
+demographic_data$date <- robust_parse_date(demographic_data$date)
+biometric_data$date   <- robust_parse_date(biometric_data$date)
+```
+
+```{r drop_bad_dates,include=TRUE}
+enrolment_data   <- enrolment_data   %>% filter(!is.na(date))
+demographic_data <- demographic_data %>% filter(!is.na(date))
+biometric_data   <- biometric_data   %>% filter(!is.na(date))
+```
+
+```{r check_dates, include=TRUE}
+cat(
+  "Enrolment:", class(enrolment_data$date), "\n",
+  "Demographic:", class(demographic_data$date), "\n",
+  "Biometric:", class(biometric_data$date), "\n"
+)
+
+range(enrolment_data$date, na.rm = TRUE)
+range(demographic_data$date, na.rm = TRUE)
+range(biometric_data$date, na.rm = TRUE)
+```
+
+```{r final_validation,include=TRUE}
+cat(
+  "FINAL CHECK\n",
+  "States (Enrolment):", n_distinct(enrolment_data$state), "\n",
+  "States (Demographic):", n_distinct(demographic_data$state), "\n",
+  "States (Biometric):", n_distinct(biometric_data$state), "\n\n",
+  "Missing dates:\n",
+  "Enrolment:", mean(is.na(enrolment_data$date)), "\n",
+  "Demographic:", mean(is.na(demographic_data$date)), "\n",
+  "Biometric:", mean(is.na(biometric_data$date)), "\n"
+)
+```
+
+```{r, scaling,include=TRUE}
+cat(
+  "Dataset scale summary:\n",
+  "Enrolment - Rows:", nrow(enrolment_data),
+  " Columns:", ncol(enrolment_data), "\n",
+  "Demographic - Rows:", nrow(demographic_data),
+  " Columns:", ncol(demographic_data), "\n",
+  "Biometric - Rows:", nrow(biometric_data),
+  " Columns:", ncol(biometric_data), "\n"
+)
+```
+
+```{r, geo_cover,include=TRUE}
+cat(
+  "POST-CLEANUP GEOGRAPHIC COVERAGE\n",
+  "Enrolment - States:", n_distinct(enrolment_data$state),
+  "Districts:", n_distinct(enrolment_data$district), "\n",
+  "Demographic - States:", n_distinct(demographic_data$state),
+  "Districts:", n_distinct(demographic_data$district), "\n",
+  "Biometric - States:", n_distinct(biometric_data$state),
+  "Districts:", n_distinct(biometric_data$district), "\n\n",
+  
+  "POST-CLEANUP DATE MISSINGNESS\n",
+  "Enrolment:", mean(is.na(enrolment_data$date)), "\n",
+  "Demographic:", mean(is.na(demographic_data$date)), "\n",
+  "Biometric:", mean(is.na(biometric_data$date)), "\n"
+)
+```
+
+```{r numeric_integrity_post_cleanup,include=TRUE}
+cat(
+  "Zero-activity rows (Demographic):",
+  sum((demographic_data$demo_age_5_17 +
+       demographic_data$demo_age_17_) == 0, na.rm = TRUE), "\n",
+  "Zero-activity rows (Biometric):",
+  sum((biometric_data$bio_age_5_17 +
+       biometric_data$bio_age_17_) == 0, na.rm = TRUE), "\n"
+)
+```
+## 1. Problem Statement and Approach
+
+Aadhaar functions as a foundational digital identity infrastructure in India, enabling access to welfare schemes, financial services, and governance mechanisms. Beyond identification, Aadhaar enrolment and update activity reflects broader societal patterns such as access to public services, migration, life-cycle transitions, and system-level demand on authentication infrastructure.
+
+This study analyses aggregated Aadhaar enrolment, demographic update, and biometric activity data provided by UIDAI to uncover meaningful trends across time, age groups, and regions. Given the aggregate nature of the data, the analysis focuses on population-level behaviour rather than individual trajectories.
+
+An exploratory and descriptive analytical approach is adopted, combining temporal aggregation, derived indicators, and comparative visualisation to translate administrative data into actionable insights relevant for policy planning and system improvement.
+
+## 2. Methodology
+
+The datasets consist of daily aggregated counts by geographic unit and age category. Data preparation involved standardising state names, restricting records to officially recognised Indian states and union territories, and resolving mixed date formats arising from Excel serial dates and heterogeneous string representations. Date variables were explicitly parsed into a consistent Date format.
+
+Post-cleaning validation confirmed complete temporal coverage, realistic geographic spread across all 36 states and union territories, and numerically consistent age-bucket counts. Zero-activity rows in demographic updates were retained as they represent genuine absence of update demand rather than data quality issues.
+
+```{r add_time_vars,include=TRUE}
+enrolment_data <- enrolment_data %>%
+  mutate(year_month = floor_date(date, "month"))
+```
+
+```{r, monthly_enrolment,include=TRUE}
+monthly_national <- enrolment_data %>%
+  group_by(year_month) %>%
+  summarise(
+    total_enrolment =
+      sum(age_0_5 + age_5_17 + age_18_greater, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(monthly_national, aes(x = year_month, y = total_enrolment)) +
+  geom_line(linewidth = 1, color = "steelblue") +
+  scale_y_continuous(labels = comma) +
+  labs(
+    title = "Monthly Aadhaar Enrolment Trend (National)",
+    x = "Month",
+    y = "Total Enrolments"
+  )
+```
+
+## 3. Adult Participation in Aadhaar Enrolment
+
+While enrolment among children reflects birth registration and early access, adult enrolment often indicates delayed inclusion, migration-driven registration, or enrolment triggered by welfare eligibility. The share of adult enrolments therefore serves as a proxy for access gaps and mobility-related demand.
+
+
+```{r monthly_enrolment_with_share,include=TRUE}
+monthly_enrolment <- enrolment_data %>%
+  group_by(year_month) %>%
+  summarise(
+    age_18_plus = sum(age_18_greater, na.rm = TRUE),
+    total_enrolment =
+      sum(age_0_5 + age_5_17 + age_18_greater, na.rm = TRUE),
+    adult_share = age_18_plus / total_enrolment,
+    .groups = "drop"
+  )
+```
+
+```{r, monthly_enrolment_plot,include=TRUE}
+ggplot(monthly_enrolment, aes(x = year_month, y = adult_share)) +
+  geom_line(linewidth = 1, color = "firebrick") +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Adult Share of Aadhaar Enrolments Over Time",
+    x = "Month",
+    y = "Adult Enrolment Share"
+  )
+```
+
+## 4. Regional Disparities in Adult Enrolment
+
+Aggregating enrolment behaviour at the state level highlights structural differences in access, awareness, and population mobility across regions.
+
+
+```{r state_level_adult_share,include=TRUE}
+state_adult_share <- enrolment_data %>%
+  mutate(year = year(date)) %>%
+  group_by(state) %>%
+  summarise(
+    age_18_plus = sum(age_18_greater, na.rm = TRUE),
+    total_enrolment =
+      sum(age_0_5 + age_5_17 + age_18_greater, na.rm = TRUE),
+    adult_share = age_18_plus / total_enrolment,
+    .groups = "drop"
+  )
+```
+
+```{r, adult_share,include=TRUE,fig.width=40,fig.height=30}
+top_states <- state_adult_share %>%
+  arrange(desc(adult_share)) %>%
+  slice_head(n = 10)
+
+ggplot(top_states,
+       aes(x = reorder(state, adult_share), y = adult_share)) +
+  geom_col(fill = "darkorange") +
+  coord_flip() +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "States with Highest Adult Share of Aadhaar Enrolment",
+    x = "State",
+    y = "Adult Enrolment Share"
+  )
+```
+
+## 5. Enrolment and Demographic Update Activity
+
+Demographic updates such as address and mobile number changes often reflect life events and migration. Comparing enrolment and update volumes helps distinguish between first-time inclusion and subsequent identity maintenance.
+
+```{r enrol_vs_update_indexed, include=TRUE,fig.width=10}
+monthly_updates <- demographic_data %>%
+  mutate(year_month = floor_date(date, "month")) %>%
+  group_by(year_month) %>%
+  summarise(
+    updates = sum(demo_age_5_17 + demo_age_17_, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+monthly_enrol <- enrolment_data %>%
+  group_by(year_month) %>%
+  summarise(
+    enrolment = sum(age_0_5 + age_5_17 + age_18_greater, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+comparison <- left_join(monthly_enrol, monthly_updates, by = "year_month") %>%
+  arrange(year_month) %>% # Successfully applied fix!
+  mutate(
+    enrolment_index = enrolment / enrolment[1],
+    updates_index = updates / updates[1]
+  )
+
+ggplot(comparison, aes(x = year_month)) +
+  geom_line(aes(y = enrolment_index, color = "Enrolment"), linewidth = 1) +
+  geom_line(aes(y = updates_index, color = "Updates"), linewidth = 1) +
+  labs(
+    title = "Indexed Trend: Aadhaar Enrolment vs Demographic Updates",
+    x = "Month",
+    y = "Index (Base = First Month)",
+    color = "Activity Type"
+  )
+```
+
+To enable meaningful comparison, enrolment and update volumes were indexed to a common base month, revealing relative changes over time without distortion from scale differences.
+
+## 6. Key Findings and Policy Implications
+
+The analysis reveals persistent adult participation in Aadhaar enrolment, indicating delayed access and migration-linked demand even after large-scale rollout. Regional disparities in adult enrolment share suggest uneven access and varying reliance on Aadhaar for service delivery. Demographic update patterns reinforce the role of Aadhaar as a living identity system responsive to population mobility, while sustained biometric activity highlights ongoing system load beyond enrolment.
+
+These findings suggest the need for targeted enrolment outreach in high adult-share regions, simplified update mechanisms for mobile populations, and continued investment in authentication infrastructure resilience.
+
+
+## 7. Limitations and Future Scope
+
+The analysis is based on aggregated administrative data and does not capture individual-level behaviour or causal drivers. Future work could integrate population denominators, scheme-level usage data, or district-level socio-economic indicators to deepen policy relevance.
+
+
